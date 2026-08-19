@@ -6,13 +6,16 @@ on:
       - .github/workflows/temp-appstore-category-export.yml
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   export:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
       - name: Fetch App Store category data
         shell: bash
         run: |
@@ -187,3 +190,14 @@ jobs:
           path: appranks-categories-ro-2026-08-19.json
           if-no-files-found: error
           retention-days: 1
+
+      - name: Publish run pointer
+        shell: bash
+        run: |
+          mkdir -p tmp
+          printf '%s\n' "$GITHUB_RUN_ID" > tmp/appstore-category-export-run-id.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add tmp/appstore-category-export-run-id.txt
+          git commit -m "chore: record temporary App Store export run"
+          git push

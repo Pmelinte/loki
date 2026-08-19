@@ -1,0 +1,189 @@
+name: Temporary App Store category export
+
+on:
+  push:
+    paths:
+      - .github/workflows/temp-appstore-category-export.yml
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Fetch App Store category data
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+
+          const API = 'https://appranks.app/api/v1';
+          const categories = [
+            ['Business', 6000],
+            ['Weather', 6001],
+            ['Utilities', 6002],
+            ['Travel', 6003],
+            ['Sports', 6004],
+            ['Social Networking', 6005],
+            ['Reference', 6006],
+            ['Productivity', 6007],
+            ['Photo & Video', 6008],
+            ['News', 6009],
+            ['Navigation', 6010],
+            ['Music', 6011],
+            ['Lifestyle', 6012],
+            ['Health & Fitness', 6013],
+            ['Games', 6014],
+            ['Finance', 6015],
+            ['Entertainment', 6016],
+            ['Education', 6017],
+            ['Books', 6018],
+            ['Medical', 6020],
+            ['Magazines & Newspapers', 6021],
+            ['Food & Drink', 6023],
+            ['Shopping', 6024],
+            ['Developer Tools', 6026],
+            ['Graphics & Design', 6027],
+          ];
+          const countries = ['ro', 'us', 'gb', 'de'];
+          const charts = ['topFree', 'topPaid', 'topGrossing'];
+
+          async function getJson(url, attempts = 4) {
+            let lastError;
+            for (let attempt = 1; attempt <= attempts; attempt++) {
+              try {
+                const res = await fetch(url, { headers: { Accept: 'application/json' } });
+                if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+                return await res.json();
+              } catch (error) {
+                lastError = error;
+                await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+              }
+            }
+            throw new Error(`Failed ${url}: ${lastError}`);
+          }
+
+          function appKey(app) {
+            return String(app.id ?? app.appId ?? app.trackId ?? `${app.name}|${app.developerName ?? app.artist ?? ''}`);
+          }
+
+          async function buildCategory(name, categoryId) {
+            const selected = [];
+            const seen = new Set();
+            const snapshots = [];
+
+            for (const country of countries) {
+              for (const chart of charts) {
+                if (selected.length >= 250) break;
+                const params = new URLSearchParams({
+                  country,
+                  platform: 'iphone',
+                  chart,
+                  category: String(categoryId),
+                  limit: '200',
+                });
+                const url = `${API}/charts?${params}`;
+                const data = await getJson(url);
+                const items = Array.isArray(data.items) ? data.items : [];
+                snapshots.push({ country, chart, count: items.length, capturedAt: data.capturedAt ?? null });
+                for (const item of items) {
+                  const key = appKey(item);
+                  if (seen.has(key)) continue;
+                  seen.add(key);
+                  selected.push({
+                    ...item,
+                    sourceCountry: country.toUpperCase(),
+                    sourceChart: chart,
+                    sourceRank: item.position ?? null,
+                    sourceCapturedAt: data.capturedAt ?? null,
+                  });
+                  if (selected.length >= 250) break;
+                }
+                await new Promise((resolve) => setTimeout(resolve, 60));
+              }
+              if (selected.length >= 250) break;
+            }
+
+            console.log(`${name}: ${selected.length}`);
+            return { categoryId, categoryName: name, count: selected.length, snapshots, items: selected.slice(0, 250) };
+          }
+
+          async function buildAi(categoryResults) {
+            const selected = [];
+            const seen = new Set();
+            const queries = [
+              'AI', 'ChatGPT', 'Copilot', 'Gemini', 'Claude', 'AI assistant',
+              'AI photo', 'AI video', 'AI music', 'AI writer', 'AI voice',
+              'AI health', 'AI fitness', 'AI translator', 'AI scanner',
+              'AI tutor', 'AI notes', 'AI avatar', 'AI art', 'AI chat',
+              'artificial intelligence', 'LLM', 'image generator', 'voice transcription'
+            ];
+
+            for (const query of queries) {
+              if (selected.length >= 250) break;
+              const params = new URLSearchParams({ q: query, limit: '50' });
+              const data = await getJson(`${API}/apps/search?${params}`);
+              const items = Array.isArray(data.items) ? data.items : [];
+              for (const item of items) {
+                const key = appKey(item);
+                if (seen.has(key)) continue;
+                seen.add(key);
+                selected.push({ ...item, sourceQuery: query });
+                if (selected.length >= 250) break;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 60));
+            }
+
+            if (selected.length < 250) {
+              const aiPattern = /(^|\b)(ai|chatgpt|copilot|gemini|claude|llm|gpt|artificial intelligence)(\b|$)/i;
+              for (const category of categoryResults) {
+                for (const item of category.items) {
+                  const text = `${item.name ?? ''} ${item.subtitle ?? ''} ${item.primaryGenre ?? ''}`;
+                  if (!aiPattern.test(text)) continue;
+                  const key = appKey(item);
+                  if (seen.has(key)) continue;
+                  seen.add(key);
+                  selected.push({ ...item, sourceQuery: 'chart-name-filter' });
+                  if (selected.length >= 250) break;
+                }
+                if (selected.length >= 250) break;
+              }
+            }
+
+            console.log(`AI: ${selected.length}`);
+            return { categoryId: 'AI', categoryName: 'AI', count: selected.length, items: selected.slice(0, 250) };
+          }
+
+          (async () => {
+            const results = [];
+            for (const [name, categoryId] of categories) {
+              results.push(await buildCategory(name, categoryId));
+            }
+            const ai = await buildAi(results);
+            const output = {
+              generatedAt: new Date().toISOString(),
+              source: 'AppRanks public API',
+              marketPriority: countries.map((country) => country.toUpperCase()),
+              platform: 'iphone',
+              targetPerCategory: 250,
+              categories: results,
+              ai,
+            };
+            fs.writeFileSync('appranks-categories-ro-2026-08-19.json', JSON.stringify(output));
+            const shortages = [...results, ai].filter((entry) => entry.count < 250).map((entry) => `${entry.categoryName}:${entry.count}`);
+            if (shortages.length) console.log(`SHORTAGES ${shortages.join(', ')}`);
+          })().catch((error) => {
+            console.error(error);
+            process.exit(1);
+          });
+          NODE
+
+      - name: Upload JSON artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: appranks-categories-ro-2026-08-19
+          path: appranks-categories-ro-2026-08-19.json
+          if-no-files-found: error
+          retention-days: 1
